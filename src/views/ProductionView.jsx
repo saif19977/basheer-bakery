@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { CheckCircle, ChefHat, Clock } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { Table } from '../components/ui/Table';
@@ -6,8 +5,7 @@ import { StatusBadge } from '../components/ui/StatusBadge';
 import { OrderDetailsModal } from '../components/OrderDetailsModal';
 import { ProductionOrderCard } from './production/ProductionOrderCard';
 import { CompletionModal } from './production/CompletionModal';
-import { useActionLock } from '../hooks/useActionLock';
-import { completeProductionOrder, startBakingOrder } from '../services/ordersService';
+import { useProductionOrders } from './production/useProductionOrders';
 import { formatDate, formatOrderNum } from '../utils/format';
 import { getItemDisplayName, getOrderItems } from '../utils/orderItems';
 
@@ -53,77 +51,7 @@ export const ProductionView = () => {
   const bakingOrders = orders.filter(o => o?.status === 'baking');
   const completedOrders = orders.filter(o => o && ['ready', 'out_for_delivery', 'completed'].includes(o.status)).slice(0, RECENT_COMPLETED_COUNT);
 
-  const [selectedOrder, setSelectedOrder] = useState(null);
-  const [orderType, setOrderType] = useState('');
-  const [completionModal, setCompletionModal] = useState({ isOpen: false, order: null, finalImage: '' });
-  const [isUploadingImg, setIsUploadingImg] = useState(false);
-
-  const actionLock = useActionLock({ withGlobalLock: true });
-  const uiProcessing = !!actionLock.processingId;
-
-  const handleStartBaking = async (order) => {
-    if (actionLock.isLocked(order.id)) return;
-    actionLock.lock(order.id);
-    try {
-      const result = await startBakingOrder(order, { recipes, inventory });
-      setSelectedOrder(null);
-
-      if (result.alreadyDeducted) {
-        showNotification('تم نقل الطلب إلى مرحلة جاري التحضير.');
-        return;
-      }
-      if (result.missingRecipes.length > 0) {
-        showNotification(`⚠️ بدأ التحضير، لكن لم تخصم مواد لصنف (${result.missingRecipes.join('، ')}) لعدم وجود معادلة.`);
-      } else if (result.deductedItemsCount > 0) {
-        showNotification('✅ تم البدء بالتحضير وخصم المواد من المستودع بنجاح!');
-      } else {
-        showNotification('✅ تم نقل الطلب إلى مرحلة جاري التحضير.');
-      }
-    } catch (e) {
-      console.error(e);
-      showNotification('❌ حدث خطأ أثناء بدء التحضير، يرجى المحاولة مرة أخرى.');
-    } finally {
-      // finishAndRelease وليس finish فقط: الطلب سينتقل لاحقاً لمرحلة أخرى
-      // (تأكيد الإنجاز) على نفس المعرّف، فلا يجوز أن يبقى مقفلاً بعد نجاح
-      // هذه المرحلة وإلا تُحظر المرحلة التالية بصمت.
-      actionLock.finishAndRelease(order.id);
-    }
-  };
-
-  const triggerCompletion = (order) => {
-    setSelectedOrder(null);
-    setCompletionModal({ isOpen: true, order, finalImage: '' });
-  };
-
-  const handleCompleteUpload = async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    e.target.value = '';
-    setIsUploadingImg(true);
-    showNotification('⏳ جاري رفع صورة المنتج للسيرفر...');
-    const url = await uploadToStorage(file);
-    if (url) {
-      setCompletionModal(prev => ({ ...prev, finalImage: url }));
-      showNotification('✅ تم رفع الصورة بنجاح!');
-    }
-    setIsUploadingImg(false);
-  };
-
-  const confirmCompletion = async () => {
-    const orderId = completionModal.order?.id;
-    if (actionLock.isLocked(orderId) || isUploadingImg) return;
-    actionLock.lock(orderId);
-    try {
-      await completeProductionOrder(orderId, completionModal.finalImage);
-      setCompletionModal({ isOpen: false, order: null, finalImage: '' });
-      showNotification('✅ تم إنجاز الطلب وهو جاهز الآن للتوصيل!');
-    } catch (e) {
-      console.error(e);
-      showNotification('❌ حدث خطأ أثناء تأكيد الإنجاز، يرجى المحاولة مرة أخرى.');
-    } finally {
-      actionLock.finishAndRelease(orderId);
-    }
-  };
+  const production = useProductionOrders({ recipes, inventory, showNotification, uploadToStorage });
 
   const handlePrintProduction = (order) => setPrintData({ ...order, printType: 'production' });
 
@@ -136,13 +64,13 @@ export const ProductionView = () => {
           title="بانتظار التحضير" icon={Clock} iconColor="text-yellow-600"
           tone={{ bg: 'bg-yellow-50/50', border: 'border-yellow-200', text: 'text-yellow-800', dateHeaderBg: 'bg-yellow-200', dateHeaderText: 'text-yellow-900', groupBg: 'bg-yellow-100/30' }}
           groupedOrders={groupOrdersByDate(pendingOrders)} emptyMessage="لا توجد طلبات معلقة."
-          cardType="production_pending" onSelectOrder={(o) => { setSelectedOrder(o); setOrderType('production_pending'); }}
+          cardType="production_pending" onSelectOrder={(o) => production.selectOrder(o, 'production_pending')}
         />
         <ProductionColumn
           title="جاري التحضير" icon={ChefHat} iconColor="text-orange-600"
           tone={{ bg: 'bg-orange-50/50', border: 'border-orange-200', text: 'text-orange-800', dateHeaderBg: 'bg-orange-200', dateHeaderText: 'text-orange-900', groupBg: 'bg-orange-100/30' }}
           groupedOrders={groupOrdersByDate(bakingOrders)} emptyMessage="لا يوجد عمل قيد الإنجاز."
-          cardType="production_baking" onSelectOrder={(o) => { setSelectedOrder(o); setOrderType('production_baking'); }}
+          cardType="production_baking" onSelectOrder={(o) => production.selectOrder(o, 'production_baking')}
         />
       </div>
 
@@ -171,17 +99,17 @@ export const ProductionView = () => {
       </div>
 
       <OrderDetailsModal
-        isOpen={!!selectedOrder} onClose={() => setSelectedOrder(null)} order={selectedOrder} type={orderType}
-        onPrimaryAction={orderType === 'production_pending' ? handleStartBaking : triggerCompletion}
+        isOpen={!!production.selectedOrder} onClose={production.closeOrderDetails} order={production.selectedOrder} type={production.orderType}
+        onPrimaryAction={production.orderType === 'production_pending' ? production.handleStartBaking : production.triggerCompletion}
         onSecondaryAction={handlePrintProduction}
-        isProcessing={uiProcessing}
+        isProcessing={production.uiProcessing}
       />
 
       <CompletionModal
-        isOpen={completionModal.isOpen} order={completionModal.order} finalImage={completionModal.finalImage}
-        isUploadingImg={isUploadingImg} isProcessing={uiProcessing}
-        onClose={() => setCompletionModal({ isOpen: false, order: null, finalImage: '' })}
-        onUploadImage={handleCompleteUpload} onConfirm={confirmCompletion}
+        isOpen={production.completionModal.isOpen} order={production.completionModal.order} finalImage={production.completionModal.finalImage}
+        isUploadingImg={production.isUploadingImg} isProcessing={production.uiProcessing}
+        onClose={production.closeCompletionModal}
+        onUploadImage={production.handleCompleteUpload} onConfirm={production.confirmCompletion}
       />
     </div>
   );
