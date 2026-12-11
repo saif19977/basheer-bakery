@@ -3,7 +3,7 @@ import { Plus } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { useSubmitLock } from '../hooks/useSubmitLock';
 import { useActionLock } from '../hooks/useActionLock';
-import { addManualTransaction, receiveDriverCash, receivePartialCreditPayment } from '../services/financeService';
+import { addManualTransaction, receiveDriverCash } from '../services/financeService';
 import { PLTab } from './finance/PLTab';
 import { DriversTab } from './finance/DriversTab';
 import { DebtsTab } from './finance/DebtsTab';
@@ -15,14 +15,9 @@ import { PurchaseInvoiceModal } from './store/PurchaseInvoiceModal';
 import { usePurchaseInvoiceForm } from './store/usePurchaseInvoiceForm';
 import { calculatePLReport } from './finance/plReport';
 import { useTransactionLog } from './finance/useTransactionLog';
-import { formatMoney } from '../utils/format';
+import { useDebtManagement } from './finance/useDebtManagement';
 
 const EMPTY_TRANSACTION_FORM = { type: 'expense', category: 'operational', amount: '', description: '' };
-// تاريخ اليوم بتوقيت بغداد (لا UTC) — بين الساعة 21:00 و23:59 بتوقيت UTC يكون
-// التاريخ المحلي في بغداد (UTC+3) قد تجاوز منتصف الليل فعلاً، فلو استُخدم
-// new Date().toISOString() هنا لظهر "اليوم" على أنه تاريخ الأمس.
-const todayDateString = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Baghdad' });
-const emptyDebtPaymentForm = () => ({ amount: '', method: 'نقد', date: todayDateString() });
 
 const SUB_TABS = [
   { id: 'pl', label: 'تقرير الأرباح (P&L)' },
@@ -55,10 +50,6 @@ export const FinanceView = () => {
   // لا ينبغي أن تتشارك حالة "جارٍ الحفظ" لأحدهما مع الأخرى.
   const purchaseSubmitLock = useSubmitLock();
   const purchaseInvoiceForm = usePurchaseInvoiceForm({ inventory, showNotification, submitLock: purchaseSubmitLock });
-  const debtPaymentSubmitLock = useSubmitLock();
-  const [debtManagementOrderId, setDebtManagementOrderId] = useState(null);
-  const [debtPaymentForm, setDebtPaymentForm] = useState(emptyDebtPaymentForm);
-  const [debtPaymentAction, setDebtPaymentAction] = useState(null);
   const actionLock = useActionLock();
   const isRowBusy = (id) => actionLock.isProcessing(id) || actionLock.isLocked(id);
 
@@ -76,10 +67,7 @@ export const FinanceView = () => {
   // الطلبات المحدودة — لا يختفي منهما دين أو مبلغ معلّق مهما قدُم تاريخه.
   const driverCashOrders = pendingDriverCashOrders;
   const creditOrders = unpaidCreditOrders;
-  // مشتقّة من creditOrders اللحظي (لا نسخة محلية ثابتة) حتى تعكس نافذة إدارة
-  // الدين أي دفعة جديدة أو تحديث للمتبقي فور حدوثه دون إغلاقها وإعادة فتحها.
-  // عند التسديد الكامل يختفي الطلب من creditOrders فتُغلَق النافذة تلقائياً.
-  const debtManagementOrder = creditOrders.find(o => o.id === debtManagementOrderId) || null;
+  const debtManagement = useDebtManagement({ creditOrders, user, myProfile, showNotification });
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -130,56 +118,6 @@ export const FinanceView = () => {
     }
   };
 
-  // فتح/إغلاق نافذة إدارة الدين — وجود معرّف الطلب هو ما يحدد فتحها (نفس نمط
-  // CustomerNotesModal)، والطلب نفسه مشتقّ لحظياً من creditOrders أعلاه.
-  const openDebtManagementModal = (order) => {
-    setDebtPaymentForm(emptyDebtPaymentForm());
-    setDebtManagementOrderId(order.id);
-  };
-
-  const closeDebtManagementModal = () => setDebtManagementOrderId(null);
-
-  // مسار تسديد موحَّد (جزئي أو كامل المتبقي) يُستدعى بمبلغين مختلفين فقط —
-  // الخدمة نفسها (receivePartialCreditPayment) تتكفّل بتمييز التسوية الكاملة
-  // عبر transaction آمنة من التزامن.
-  const submitDebtPayment = async (amount, actionLabel) => {
-    if (debtPaymentSubmitLock.isLocked() || !debtManagementOrder) return;
-    debtPaymentSubmitLock.lock();
-    setDebtPaymentAction(actionLabel);
-    try {
-      const paymentDateIso = debtPaymentForm.date
-        ? new Date(`${debtPaymentForm.date}T00:00:00`).toISOString()
-        : new Date().toISOString();
-      const result = await receivePartialCreditPayment(debtManagementOrder, {
-        amount, method: debtPaymentForm.method, date: paymentDateIso, user, myProfile,
-      });
-      showNotification(result.isFullSettlement
-        ? 'تم تسديد كامل الدين المتبقي بنجاح وتسجيله في الإيرادات.'
-        : `تم تسجيل دفعة بقيمة ${formatMoney(result.paymentAmount)} IQD. المتبقي الآن: ${formatMoney(result.remainingAfter)} IQD.`);
-      if (result.isFullSettlement) {
-        closeDebtManagementModal();
-      } else {
-        setDebtPaymentForm(emptyDebtPaymentForm());
-      }
-    } catch (err) {
-      console.error('فشل تسجيل الدفعة:', err);
-      showNotification(`❌ تعذّر تسجيل الدفعة.${err?.message ? ` (${err.message})` : ''}`);
-    } finally {
-      debtPaymentSubmitLock.unlock();
-      setDebtPaymentAction(null);
-    }
-  };
-
-  const handlePartialPaymentSubmit = (e) => {
-    e.preventDefault();
-    submitDebtPayment(debtPaymentForm.amount, 'partial');
-  };
-
-  const handleFullPaymentSubmit = () => {
-    if (!debtManagementOrder) return;
-    submitDebtPayment(debtManagementOrder.remainingDebt, 'full');
-  };
-
   const badgeCount = { drivers: driverCashOrders.length, debts: creditOrders.length };
   const badgeColor = { drivers: 'bg-red-500', debts: 'bg-orange-500' };
 
@@ -211,7 +149,7 @@ export const FinanceView = () => {
 
       {subTab === 'drivers' && <DriversTab driverCashOrders={driverCashOrders} isRowBusy={isRowBusy} onReceive={confirmDriverCash} />}
 
-      {subTab === 'debts' && <DebtsTab creditOrders={creditOrders} onManageDebt={openDebtManagementModal} />}
+      {subTab === 'debts' && <DebtsTab creditOrders={creditOrders} onManageDebt={debtManagement.openModal} />}
 
       {subTab === 'creditLedger' && <CreditLedgerTab creditOrders={creditOrders} />}
 
@@ -240,10 +178,10 @@ export const FinanceView = () => {
       />
 
       <DebtManagementModal
-        isOpen={!!debtManagementOrder} onClose={closeDebtManagementModal} order={debtManagementOrder}
-        form={debtPaymentForm} setForm={setDebtPaymentForm}
-        isProcessing={debtPaymentSubmitLock.isProcessing} processingAction={debtPaymentAction}
-        onSubmitPartial={handlePartialPaymentSubmit} onSubmitFull={handleFullPaymentSubmit}
+        isOpen={!!debtManagement.order} onClose={debtManagement.closeModal} order={debtManagement.order}
+        form={debtManagement.form} setForm={debtManagement.setForm}
+        isProcessing={debtManagement.isProcessing} processingAction={debtManagement.processingAction}
+        onSubmitPartial={debtManagement.handlePartialPaymentSubmit} onSubmitFull={debtManagement.handleFullPaymentSubmit}
       />
     </div>
   );
