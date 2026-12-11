@@ -10,11 +10,8 @@ import { RecipeFormModal } from './store/RecipeFormModal';
 import { useSubmitLock } from '../hooks/useSubmitLock';
 import { useInventoryLogs } from '../hooks/useInventoryLogs';
 import { usePurchaseInvoiceForm } from './store/usePurchaseInvoiceForm';
-import { adjustInventoryQuantity, deleteInventoryItem, updateInventoryItem } from '../services/inventoryService';
-import { deleteRecipe, saveRecipe as saveRecipeService } from '../services/recipesService';
-
-const EMPTY_INVENTORY_FORM = { itemName: '', type: 'مكونات', quantity: '', unit: 'كجم', price: '', supplier: '', invoiceNum: '' };
-const EMPTY_RECIPE_FORM = { id: '', cakeCategory: '', customCategory: '', cakeSize: '', customSize: '', materials: [] };
+import { useInventoryManagement } from './store/useInventoryManagement';
+import { useRecipeManagement } from './store/useRecipeManagement';
 
 const SUB_TABS = [
   { id: 'inventory', label: 'الأرصدة والتسعير' },
@@ -28,134 +25,17 @@ export const StoreView = () => {
   const [subTab, setSubTab] = useState('inventory');
   const inventoryLogs = useInventoryLogs(subTab === 'logs');
 
-  const [isModalOpen, setModalOpen] = useState(false);
-  const [editingInvId, setEditingInvId] = useState(null);
-  const [deleteInvModal, setDeleteInvModal] = useState(null);
-  const [form, setForm] = useState(EMPTY_INVENTORY_FORM);
+  // قفل مشترك عمداً بين تعديل/حذف مادة وحفظ/حذف معادلة — نفس السلوك الأصلي
+  // (لا يمكن تنفيذ الاثنين في آنٍ واحد)، بعكس فاتورة الشراء أدناه التي تملك
+  // قفلها المستقل.
   const submitLock = useSubmitLock();
+  const inventoryManagement = useInventoryManagement({ showNotification, submitLock });
+  const recipeManagement = useRecipeManagement({ inventory, recipes, showNotification, submitLock });
+
   // قفل منفصل عن submitLock الخاص بتعديل/حذف مادة أو معادلة — فاتورة الشراء
   // نافذة مستقلة تماماً ولا ينبغي أن تتشارك حالة "جارٍ الحفظ" مع الأخرى.
   const purchaseSubmitLock = useSubmitLock();
   const purchaseInvoiceForm = usePurchaseInvoiceForm({ inventory, showNotification, submitLock: purchaseSubmitLock });
-
-  const [isRecipeModalOpen, setRecipeModalOpen] = useState(false);
-  const [deleteRecipeModal, setDeleteRecipeModal] = useState(null);
-  const [recipeForm, setRecipeForm] = useState(EMPTY_RECIPE_FORM);
-  const [selectedMat, setSelectedMat] = useState('');
-  const [selectedMatQty, setSelectedMatQty] = useState('');
-
-  const handleEditInventory = (item) => {
-    setEditingInvId(item.id);
-    setForm({
-      itemName: item.itemName, type: item.type || 'مكونات', quantity: item.quantity,
-      unit: item.unit || 'كجم', price: item.price || 0, supplier: '', invoiceNum: '',
-    });
-    setModalOpen(true);
-  };
-
-  // هذا النموذج أصبح مخصَّصاً فقط لتعديل بيانات مادة موجودة مباشرة (تعديل
-  // مباشر بلا دمج أو سجل حركة) — إدخال مشتريات جديدة صار حصراً عبر فاتورة
-  // الشراء متعددة الأصناف (purchaseInvoiceForm) أدناه.
-  const handleInventorySubmit = async (e) => {
-    e.preventDefault();
-    if (submitLock.isLocked()) return;
-    submitLock.lock();
-    try {
-      await updateInventoryItem(editingInvId, form);
-      showNotification('تم تعديل بيانات المادة بنجاح.');
-      setEditingInvId(null);
-      setModalOpen(false);
-      setForm(EMPTY_INVENTORY_FORM);
-    } finally {
-      submitLock.unlock();
-    }
-  };
-
-  const confirmDeleteInventory = async () => {
-    if (submitLock.isLocked()) return;
-    submitLock.lock();
-    try {
-      if (deleteInvModal) {
-        await deleteInventoryItem(deleteInvModal);
-        showNotification('تم حذف المادة بنجاح.');
-        setDeleteInvModal(null);
-      }
-    } finally {
-      submitLock.unlock();
-    }
-  };
-
-  // تعديل جرد سريع (+ / -) بلا قفل إرسال — إجراء فوري خفيف الأثر كما في الأصل.
-  const handleAdjustQty = (id, currentQty, change, itemName) => {
-    adjustInventoryQuantity(id, currentQty, change, itemName);
-  };
-
-  const addMaterialToRecipe = () => {
-    if (!selectedMat || !selectedMatQty) return;
-    const invItem = inventory.find(i => i.id === selectedMat);
-    setRecipeForm(prev => ({ ...prev, materials: [...prev.materials, { inventoryId: selectedMat, itemName: invItem.itemName, unit: invItem.unit, qty: Number(selectedMatQty) }] }));
-    setSelectedMat('');
-    setSelectedMatQty('');
-  };
-
-  const openNewRecipeModal = () => {
-    setRecipeForm(EMPTY_RECIPE_FORM);
-    setRecipeModalOpen(true);
-  };
-
-  const handleEditRecipe = (r) => {
-    setRecipeForm({ id: r.id, cakeCategory: r.cakeCategory, customCategory: '', cakeSize: r.cakeSize, customSize: '', materials: r.materials || [] });
-    setRecipeModalOpen(true);
-  };
-
-  const saveRecipe = async (e) => {
-    e.preventDefault();
-    if (submitLock.isLocked()) return;
-    submitLock.lock();
-    try {
-      let finalMaterials = [...recipeForm.materials];
-      if (selectedMat && selectedMatQty) {
-        const invItem = inventory.find(i => i.id === selectedMat);
-        if (invItem) finalMaterials.push({ inventoryId: selectedMat, itemName: invItem.itemName, unit: invItem.unit, qty: Number(selectedMatQty) });
-      }
-
-      if (finalMaterials.length === 0) {
-        showNotification('❌ لا يمكن حفظ معادلة فارغة! الرجاء إضافة مواد من خلال زر ( + ).');
-        submitLock.unlock();
-        return;
-      }
-
-      const finalCategory = recipeForm.cakeCategory === 'NEW_CATEGORY' ? recipeForm.customCategory : recipeForm.cakeCategory;
-      const finalSize = recipeForm.cakeSize === 'NEW_SIZE' ? recipeForm.customSize : recipeForm.cakeSize;
-      if (!finalCategory || !finalSize) {
-        showNotification('❌ يرجى تحديد اسم الفئة والحجم بشكل صحيح.');
-        submitLock.unlock();
-        return;
-      }
-
-      await saveRecipeService({ recipeId: recipeForm.id, cakeCategory: finalCategory, cakeSize: finalSize, materials: finalMaterials, recipes });
-      showNotification('تم حفظ المعادلة بنجاح. سيظهر الصنف تلقائياً في قائمة البيع.');
-      setRecipeModalOpen(false);
-      setSelectedMat('');
-      setSelectedMatQty('');
-    } finally {
-      submitLock.unlock();
-    }
-  };
-
-  const confirmDeleteRecipe = async () => {
-    if (submitLock.isLocked()) return;
-    submitLock.lock();
-    try {
-      if (deleteRecipeModal) {
-        await deleteRecipe(deleteRecipeModal);
-        showNotification('تم حذف المعادلة بنجاح.');
-        setDeleteRecipeModal(null);
-      }
-    } finally {
-      submitLock.unlock();
-    }
-  };
 
   return (
     <div className="space-y-6">
@@ -169,7 +49,7 @@ export const StoreView = () => {
       </div>
 
       {subTab === 'inventory' && (
-        <InventoryTab inventory={inventory} user={user} onOpenNew={purchaseInvoiceForm.openModal} onEdit={handleEditInventory} onDelete={setDeleteInvModal} onAdjustQty={handleAdjustQty} />
+        <InventoryTab inventory={inventory} user={user} onOpenNew={purchaseInvoiceForm.openModal} onEdit={inventoryManagement.openEditModal} onDelete={inventoryManagement.setDeleteInvModal} onAdjustQty={inventoryManagement.adjustQty} />
       )}
 
       {subTab === 'logs' && (
@@ -181,13 +61,13 @@ export const StoreView = () => {
       )}
 
       {subTab === 'recipes' && (
-        <RecipesTab recipes={recipes} inventory={inventory} user={user} onOpenNew={openNewRecipeModal} onEdit={handleEditRecipe} onDelete={setDeleteRecipeModal} />
+        <RecipesTab recipes={recipes} inventory={inventory} user={user} onOpenNew={recipeManagement.openNewModal} onEdit={recipeManagement.openEditModal} onDelete={recipeManagement.setDeleteModal} />
       )}
 
       <InventoryFormModal
-        isOpen={isModalOpen} onClose={() => { setModalOpen(false); setEditingInvId(null); }}
-        editingInvId={editingInvId} form={form} setForm={setForm}
-        isProcessing={submitLock.isProcessing} onSubmit={handleInventorySubmit}
+        isOpen={inventoryManagement.isModalOpen} onClose={inventoryManagement.closeModal}
+        editingInvId={inventoryManagement.editingInvId} form={inventoryManagement.form} setForm={inventoryManagement.setForm}
+        isProcessing={submitLock.isProcessing} onSubmit={inventoryManagement.handleSubmit}
       />
 
       <PurchaseInvoiceModal
@@ -200,24 +80,24 @@ export const StoreView = () => {
       />
 
       <ConfirmModal
-        isOpen={!!deleteInvModal} onClose={() => setDeleteInvModal(null)} title="تأكيد الحذف"
+        isOpen={!!inventoryManagement.deleteInvModal} onClose={() => inventoryManagement.setDeleteInvModal(null)} title="تأكيد الحذف"
         message="هل أنت متأكد من حذف هذه المادة نهائياً من المستودع؟"
         confirmLabel="نعم، احذف" processingLabel="جاري الحذف..."
-        isProcessing={submitLock.isProcessing} onConfirm={confirmDeleteInventory}
+        isProcessing={submitLock.isProcessing} onConfirm={inventoryManagement.confirmDelete}
       />
 
       <RecipeFormModal
-        isOpen={isRecipeModalOpen} onClose={() => setRecipeModalOpen(false)}
-        recipeForm={recipeForm} setRecipeForm={setRecipeForm} dynamicCategories={dynamicCategories} inventory={inventory}
-        selectedMat={selectedMat} setSelectedMat={setSelectedMat} selectedMatQty={selectedMatQty} setSelectedMatQty={setSelectedMatQty}
-        isProcessing={submitLock.isProcessing} onAddMaterial={addMaterialToRecipe} onSubmit={saveRecipe}
+        isOpen={recipeManagement.isModalOpen} onClose={recipeManagement.closeModal}
+        recipeForm={recipeManagement.form} setRecipeForm={recipeManagement.setForm} dynamicCategories={dynamicCategories} inventory={inventory}
+        selectedMat={recipeManagement.selectedMat} setSelectedMat={recipeManagement.setSelectedMat} selectedMatQty={recipeManagement.selectedMatQty} setSelectedMatQty={recipeManagement.setSelectedMatQty}
+        isProcessing={submitLock.isProcessing} onAddMaterial={recipeManagement.addMaterial} onSubmit={recipeManagement.handleSubmit}
       />
 
       <ConfirmModal
-        isOpen={!!deleteRecipeModal} onClose={() => setDeleteRecipeModal(null)} title="تأكيد حذف المعادلة"
+        isOpen={!!recipeManagement.deleteModal} onClose={() => recipeManagement.setDeleteModal(null)} title="تأكيد حذف المعادلة"
         message="هل أنت متأكد من حذف هذه المعادلة نهائياً؟ (لن يتم خصم مواد الكيك المرتبط بها مستقبلاً)"
         confirmLabel="نعم، احذف المعادلة" processingLabel="جاري الحذف..."
-        isProcessing={submitLock.isProcessing} onConfirm={confirmDeleteRecipe}
+        isProcessing={submitLock.isProcessing} onConfirm={recipeManagement.confirmDelete}
       />
     </div>
   );

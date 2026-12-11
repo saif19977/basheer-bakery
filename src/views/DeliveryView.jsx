@@ -4,8 +4,7 @@ import { useAppContext } from '../context/AppContext';
 import { Table } from '../components/ui/Table';
 import { OrderDetailsModal } from '../components/OrderDetailsModal';
 import { DeliveryOrderCard } from './delivery/DeliveryOrderCard';
-import { useActionLock } from '../hooks/useActionLock';
-import { dispatchOrderForDelivery, markOrderDelivered } from '../services/ordersService';
+import { useDeliveryActions } from './delivery/useDeliveryActions';
 import { formatDate, formatOrderNum, safeStr } from '../utils/format';
 import { PAYMENT_TYPE_BADGE_CLASS } from '../constants/paymentTypes';
 
@@ -34,46 +33,9 @@ export const DeliveryView = () => {
   const { orders, user, myProfile, showNotification, setPrintData } = useAppContext();
   const [searchTerm, setSearchTerm] = useState('');
   const [viewMode, setViewMode] = useState('active');
-  const [selectedOrder, setSelectedOrder] = useState(null);
-
-  const actionLock = useActionLock();
-  const uiProcessing = !!actionLock.processingId;
+  const delivery = useDeliveryActions({ user, myProfile, showNotification });
 
   const displayedOrders = filterDeliveryOrders(orders, { viewMode, searchTerm });
-
-  const handleDispatch = async (order) => {
-    if (actionLock.isLocked(order.id)) return;
-    actionLock.lock(order.id);
-    try {
-      await dispatchOrderForDelivery(order.id);
-      setSelectedOrder(null);
-    } catch (e) {
-      console.error(e);
-      showNotification('❌ حدث خطأ أثناء إرسال الطلب مع السائق، يرجى المحاولة مرة أخرى.');
-    } finally {
-      // finishAndRelease وليس finish فقط: نفس الطلب سينتقل لاحقاً لمرحلة
-      // "تم التسليم"، فلا يجوز أن يبقى مقفلاً بعد نجاح هذه المرحلة.
-      actionLock.finishAndRelease(order.id);
-    }
-  };
-
-  const handleDelivered = async (order) => {
-    if (actionLock.isLocked(order.id)) return;
-    actionLock.lock(order.id);
-    try {
-      const hasCashToCollect = Number(order.paidAmount ?? order.price ?? 0) > 0;
-      showNotification(hasCashToCollect
-        ? 'تم تسليم الطلب. يرجى تسليم النقدية لقسم الحسابات.'
-        : 'تم تسليم الطلب بالآجل. الدين مسجل الآن في الحسابات.');
-      await markOrderDelivered(order, { user, myProfile }, hasCashToCollect);
-      setSelectedOrder(null);
-    } catch (e) {
-      console.error(e);
-      showNotification('❌ حدث خطأ أثناء تأكيد التسليم، يرجى المحاولة مرة أخرى.');
-    } finally {
-      actionLock.finishAndRelease(order.id);
-    }
-  };
 
   return (
     <div className="space-y-6">
@@ -93,7 +55,7 @@ export const DeliveryView = () => {
             <h3 className="font-bold text-gray-700 mb-4 flex items-center gap-2"><Clock size={18} className="text-yellow-500" /> قيد التحضير في المعمل (للتنسيق المسبق مع الزبون)</h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {displayedOrders.filter(o => ['pending', 'baking'].includes(o.status)).map(o => (
-                <DeliveryOrderCard key={o.id} order={o} color="yellow" onSelect={() => setSelectedOrder(o)} />
+                <DeliveryOrderCard key={o.id} order={o} color="yellow" onSelect={() => delivery.selectOrder(o)} />
               ))}
               {displayedOrders.filter(o => ['pending', 'baking'].includes(o.status)).length === 0 && <p className="text-sm text-gray-400 py-2 col-span-full text-center">لا توجد طلبات في المعمل حالياً.</p>}
             </div>
@@ -104,7 +66,7 @@ export const DeliveryView = () => {
               <h3 className="font-bold text-gray-700 mb-4 flex items-center gap-2"><Package size={18} className="text-blue-500" /> جاهز للشحن</h3>
               <div className="grid grid-cols-1 gap-3">
                 {displayedOrders.filter(o => o.status === 'ready').map(o => (
-                  <DeliveryOrderCard key={o.id} order={o} color="blue" onSelect={() => setSelectedOrder(o)} />
+                  <DeliveryOrderCard key={o.id} order={o} color="blue" onSelect={() => delivery.selectOrder(o)} />
                 ))}
                 {displayedOrders.filter(o => o.status === 'ready').length === 0 && <p className="text-sm text-gray-400 py-2 col-span-full text-center">لا توجد طلبات جاهزة للشحن.</p>}
               </div>
@@ -114,7 +76,7 @@ export const DeliveryView = () => {
               <h3 className="font-bold text-gray-700 mb-4 flex items-center gap-2"><Truck size={18} className="text-purple-500" /> في الطريق للعميل</h3>
               <div className="grid grid-cols-1 gap-3">
                 {displayedOrders.filter(o => o.status === 'out_for_delivery').map(o => (
-                  <DeliveryOrderCard key={o.id} order={o} color="purple" onSelect={() => setSelectedOrder(o)} />
+                  <DeliveryOrderCard key={o.id} order={o} color="purple" onSelect={() => delivery.selectOrder(o)} />
                 ))}
                 {displayedOrders.filter(o => o.status === 'out_for_delivery').length === 0 && <p className="text-sm text-gray-400 py-2 col-span-full text-center">لا يوجد سائقون في الخارج.</p>}
               </div>
@@ -145,11 +107,11 @@ export const DeliveryView = () => {
       )}
 
       <OrderDetailsModal
-        isOpen={!!selectedOrder} onClose={() => setSelectedOrder(null)} order={selectedOrder}
-        type={detailsModalType(selectedOrder)}
-        onPrimaryAction={selectedOrder?.status === 'ready' ? handleDispatch : handleDelivered}
+        isOpen={!!delivery.selectedOrder} onClose={delivery.closeOrderDetails} order={delivery.selectedOrder}
+        type={detailsModalType(delivery.selectedOrder)}
+        onPrimaryAction={delivery.selectedOrder?.status === 'ready' ? delivery.handleDispatch : delivery.handleDelivered}
         onSecondaryAction={(o) => setPrintData({ ...o, printType: 'invoice' })}
-        isProcessing={uiProcessing}
+        isProcessing={delivery.uiProcessing}
       />
     </div>
   );

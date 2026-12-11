@@ -2,8 +2,7 @@ import { useState } from 'react';
 import { Plus } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { useSubmitLock } from '../hooks/useSubmitLock';
-import { useActionLock } from '../hooks/useActionLock';
-import { addManualTransaction, receiveDriverCash } from '../services/financeService';
+import { addManualTransaction } from '../services/financeService';
 import { PLTab } from './finance/PLTab';
 import { DriversTab } from './finance/DriversTab';
 import { DebtsTab } from './finance/DebtsTab';
@@ -16,6 +15,7 @@ import { usePurchaseInvoiceForm } from './store/usePurchaseInvoiceForm';
 import { calculatePLReport } from './finance/plReport';
 import { useTransactionLog } from './finance/useTransactionLog';
 import { useDebtManagement } from './finance/useDebtManagement';
+import { useDriverCashCollection } from './finance/useDriverCashCollection';
 
 const EMPTY_TRANSACTION_FORM = { type: 'expense', category: 'operational', amount: '', description: '' };
 
@@ -50,8 +50,7 @@ export const FinanceView = () => {
   // لا ينبغي أن تتشارك حالة "جارٍ الحفظ" لأحدهما مع الأخرى.
   const purchaseSubmitLock = useSubmitLock();
   const purchaseInvoiceForm = usePurchaseInvoiceForm({ inventory, showNotification, submitLock: purchaseSubmitLock });
-  const actionLock = useActionLock();
-  const isRowBusy = (id) => actionLock.isProcessing(id) || actionLock.isLocked(id);
+  const driverCashCollection = useDriverCashCollection({ user, myProfile, showNotification });
 
   // فلتر الفئة يبقى مشتركاً عمداً (يخص "أي معاملات تُحتسب" بصرف النظر عن
   // الفترة)، لكن كل تبويب يطبّق فترته الخاصة — transactionLog.filterCategory
@@ -92,32 +91,6 @@ export const FinanceView = () => {
     purchaseInvoiceForm.openModal();
   };
 
-  // alreadyRecorded لم يعد يعني "لا شيء تغيّر" — buildIdempotentRevenue يُحدّث
-  // حالة الطلب دائماً الآن حتى لو كان قيده المالي مسجَّلاً مسبقاً (طلب قديم من
-  // الزحف التاريخي مثلاً)، فيختفي من قائمة الانتظار في الحالتين. لذا لا داعي
-  // لإنهاء الإجراء مبكراً هنا، فقط تختلف رسالة الإشعار. release(order.id)
-  // مُضافة احتياطاً (دفاع إضافي) في حال تأخّر تحديث القائمة اللحظي لأي سبب،
-  // حتى لا يبقى الزر معطَّلاً بصرياً بعد أن أُنجز الإجراء فعلياً.
-  const confirmDriverCash = async (order) => {
-    if (actionLock.isLocked(order.id)) return;
-    if (order.cashStatus === 'received_by_finance') {
-      showNotification('تم استلام النقدية لهذا الطلب مسبقاً.');
-      return;
-    }
-    actionLock.lock(order.id);
-    try {
-      const result = await receiveDriverCash(order, { user, myProfile });
-      showNotification(result.alreadyRecorded
-        ? 'كان هذا الإيراد مسجَّلاً مسبقاً في السجلات — تم تحديث حالة الطلب وإزالته من القائمة بلا تكرار القيد المالي.'
-        : 'تم استلام النقدية وتسجيلها في الإيرادات بنجاح.');
-      actionLock.release(order.id);
-    } catch {
-      actionLock.release(order.id);
-    } finally {
-      actionLock.finish();
-    }
-  };
-
   const badgeCount = { drivers: driverCashOrders.length, debts: creditOrders.length };
   const badgeColor = { drivers: 'bg-red-500', debts: 'bg-orange-500' };
 
@@ -147,7 +120,7 @@ export const FinanceView = () => {
         />
       )}
 
-      {subTab === 'drivers' && <DriversTab driverCashOrders={driverCashOrders} isRowBusy={isRowBusy} onReceive={confirmDriverCash} />}
+      {subTab === 'drivers' && <DriversTab driverCashOrders={driverCashOrders} isRowBusy={driverCashCollection.isRowBusy} onReceive={driverCashCollection.confirmDriverCash} />}
 
       {subTab === 'debts' && <DebtsTab creditOrders={creditOrders} onManageDebt={debtManagement.openModal} />}
 
