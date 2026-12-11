@@ -3,7 +3,7 @@ import { Plus } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { useSubmitLock } from '../hooks/useSubmitLock';
 import { useActionLock } from '../hooks/useActionLock';
-import { addManualTransaction, deleteTransaction, receiveDriverCash, receivePartialCreditPayment } from '../services/financeService';
+import { addManualTransaction, receiveDriverCash, receivePartialCreditPayment } from '../services/financeService';
 import { PLTab } from './finance/PLTab';
 import { DriversTab } from './finance/DriversTab';
 import { DebtsTab } from './finance/DebtsTab';
@@ -14,7 +14,7 @@ import { DebtManagementModal } from './finance/DebtManagementModal';
 import { PurchaseInvoiceModal } from './store/PurchaseInvoiceModal';
 import { usePurchaseInvoiceForm } from './store/usePurchaseInvoiceForm';
 import { calculatePLReport } from './finance/plReport';
-import { withinDateRange } from '../utils/dateRange';
+import { useTransactionLog } from './finance/useTransactionLog';
 import { formatMoney } from '../utils/format';
 
 const EMPTY_TRANSACTION_FORM = { type: 'expense', category: 'operational', amount: '', description: '' };
@@ -40,16 +40,15 @@ export const FinanceView = () => {
 
   const [isModalOpen, setModalOpen] = useState(false);
   const [subTab, setSubTab] = useState('pl');
-  const [filterCategory, setFilterCategory] = useState('all');
-  // فترتان مستقلتان تماماً — قبل هذا الفصل كانت شاشتا P&L والسجل اليومي
-  // تتشاركان نفس startDate/endDate، فأي فترة تقرير محددة في P&L (شهر ماضٍ
-  // مثلاً) تبقى فاعلة بصمت عند التنقل إلى السجل اليومي، فتُخفي معاملات
-  // اليوم (كدفعة دين جديدة) دون أي إشارة أن فلتراً نشطاً يمنع ظهورها.
+  // فترة P&L مستقلة تماماً عن فترة السجل اليومي (المملوكة الآن بالكامل
+  // بواسطة useTransactionLog) — قبل هذا الفصل كانت الشاشتان تتشاركان نفس
+  // startDate/endDate، فأي فترة تقرير محددة في P&L (شهر ماضٍ مثلاً) تبقى
+  // فاعلة بصمت عند التنقل إلى السجل اليومي، فتُخفي معاملات اليوم (كدفعة دين
+  // جديدة) دون أي إشارة أن فلتراً نشطاً يمنع ظهورها.
   const [plStartDate, setPlStartDate] = useState('');
   const [plEndDate, setPlEndDate] = useState('');
-  const [logsStartDate, setLogsStartDate] = useState('');
-  const [logsEndDate, setLogsEndDate] = useState('');
   const [form, setForm] = useState(EMPTY_TRANSACTION_FORM);
+  const transactionLog = useTransactionLog({ transactions, showNotification });
 
   const submitLock = useSubmitLock();
   // قفل منفصل عن submitLock الخاص بنموذج الحركة اليدوية — نافذتان مستقلتان
@@ -64,18 +63,14 @@ export const FinanceView = () => {
   const isRowBusy = (id) => actionLock.isProcessing(id) || actionLock.isLocked(id);
 
   // فلتر الفئة يبقى مشتركاً عمداً (يخص "أي معاملات تُحتسب" بصرف النظر عن
-  // الفترة)، لكن كل تبويب يطبّق فترته الخاصة. حساب P&L الكامل (الدخل/المصروف/
-  // تكلفة البضاعة المباعة/الأرباح) مستخرَج إلى plReport.js كدالة نقية — انظر
-  // هناك لتفاصيل منطق الحساب نفسه.
-  const logsFilteredTransactions = transactions
-    .filter(t => t && (filterCategory === 'all' || t.category === filterCategory))
-    .filter(t => withinDateRange(t.date, logsStartDate, logsEndDate));
-
+  // الفترة)، لكن كل تبويب يطبّق فترته الخاصة — transactionLog.filterCategory
+  // مملوك بواسطة useTransactionLog ويُمرَّر هنا أيضاً لحساب P&L (plReport.js
+  // دالة نقية مستقلة، انظر هناك لتفاصيل منطق الحساب نفسه).
   const {
     plFilteredTransactions,
     income: filteredIncome, expense: filteredExpense,
     cogs: plCogs, netRevenue, netProfit: finalNetProfit,
-  } = calculatePLReport({ transactions, orders, filterCategory, startDate: plStartDate, endDate: plEndDate });
+  } = calculatePLReport({ transactions, orders, filterCategory: transactionLog.filterCategory, startDate: plStartDate, endDate: plEndDate });
 
   // مصدران مستقلان غير محدودين (انظر useAppData) بدل التصفية من مصفوفة
   // الطلبات المحدودة — لا يختفي منهما دين أو مبلغ معلّق مهما قدُم تاريخه.
@@ -185,12 +180,6 @@ export const FinanceView = () => {
     submitDebtPayment(debtManagementOrder.remainingDebt, 'full');
   };
 
-  const handleDeleteTransaction = async (id) => {
-    if (!window.confirm('هل أنت متأكد من حذف هذه المعاملة المالية نهائياً؟ (استخدم هذا لتنظيف التكرار القديم)')) return;
-    await deleteTransaction(id);
-    showNotification('تم حذف المعاملة بنجاح وتحديث الحسابات.');
-  };
-
   const badgeCount = { drivers: driverCashOrders.length, debts: creditOrders.length };
   const badgeColor = { drivers: 'bg-red-500', debts: 'bg-orange-500' };
 
@@ -228,9 +217,10 @@ export const FinanceView = () => {
 
       {subTab === 'logs' && (
         <TransactionLogsTab
-          filterCategory={filterCategory} setFilterCategory={setFilterCategory}
-          startDate={logsStartDate} setStartDate={setLogsStartDate} endDate={logsEndDate} setEndDate={setLogsEndDate}
-          transactions={logsFilteredTransactions} canDelete={myProfile?.role === 'admin'} onDelete={handleDeleteTransaction}
+          filterCategory={transactionLog.filterCategory} setFilterCategory={transactionLog.setFilterCategory}
+          startDate={transactionLog.startDate} setStartDate={transactionLog.setStartDate}
+          endDate={transactionLog.endDate} setEndDate={transactionLog.setEndDate}
+          transactions={transactionLog.filteredTransactions} canDelete={myProfile?.role === 'admin'} onDelete={transactionLog.handleDelete}
         />
       )}
 
