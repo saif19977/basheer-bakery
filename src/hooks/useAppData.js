@@ -8,8 +8,8 @@ const SKIP_LOADING_TIMEOUT_MS = 3000;
 // جلب آخر 200 طلب فقط لتسريع الإقلاع بدل تحميل كامل السجل التاريخي. أي
 // شاشة تحتاج بيانات لا يجوز أن تختفي بعد هذا الحد (العملاء، الديون، نقدية
 // السائقين) تُغذَّى من اشتراك مستقل غير محدود بدل هذه المصفوفة — انظر
-// أدناه customers/unpaidCreditOrders/pendingDriverCashOrders، وactiveOrders
-// تحديداً لطلبات الإنتاج/التوصيل النشطة (انظر التعليق عند تعريفها أدناه).
+// subscribeToCustomers/subscribeToUnpaidDebts/subscribeToPendingDriverCash
+// وsubscribeToActiveOrders تحديداً لطلبات الإنتاج/التوصيل النشطة أدناه.
 const RECENT_ORDERS_LIMIT = 100;
 
 // نفس قوائم الحالات النشطة المستخدَمة في OrdersView.jsx/DeliveryView.jsx —
@@ -26,6 +26,70 @@ const sortByDateDesc = (list, dateField) => [...list].sort((a, b) => {
 });
 
 const snapshotToRecords = (snap) => snap.docs.map(d => ({ id: d.id, ...d.data() }));
+
+// --- دوال الاشتراك اللحظي (onSnapshot) — دالة واحدة لكل مجموعة بيانات ---
+// كل دالة تُنشئ اشتراكاً واحداً وتُعيد دالة إلغائه. فصلها هنا بالاسم فقط
+// لسهولة القراءة؛ لا تغيير في عدد الاشتراكات أو نوعها أو فلاترها عن النسخة
+// السابقة — تماماً نفس 10 استعلامات Firestore كما كانت.
+
+const subscribeToProfiles = (setProfiles, setProfilesLoaded) =>
+  onSnapshot(dataCollection('profiles'), (snap) => {
+    setProfiles(snapshotToRecords(snap));
+    setProfilesLoaded(true);
+  });
+
+// آخر 100 طلب فقط (RECENT_ORDERS_LIMIT) — يكشف وصول طلب جديد عبر onNewOrder
+// بمقارنة عدد النتائج بالعدّاد السابق (prevOrderCount).
+const subscribeToRecentOrders = ({ setRecentOrders, prevOrderCount, onNewOrder }) => {
+  const recentOrdersQuery = query(dataCollection('orders'), orderBy('createdAt', 'desc'), limit(RECENT_ORDERS_LIMIT));
+  return onSnapshot(recentOrdersQuery, (snap) => {
+    const fetchedOrders = sortByDateDesc(snapshotToRecords(snap), 'createdAt');
+    if (prevOrderCount.current !== 0 && fetchedOrders.length > prevOrderCount.current) {
+      onNewOrder?.();
+    }
+    prevOrderCount.current = fetchedOrders.length;
+    setRecentOrders(fetchedOrders);
+  });
+};
+
+// طلبات نشطة (لم تُنجَز أو تُلغَ بعد): استعلام مستقل غير محدود بحقل status
+// بدل الاعتماد حصرياً على نافذة أحدث 100 طلب أعلاه — طلب عالق في "قيد
+// التحضير" أقدم من هذا الحد يجب أن يبقى ظاهراً في قوائم العمل النشطة إلى
+// أن يُنجَز أو يُلغى فعلياً، بصرف النظر عن عدد الطلبات التي أُنشئت بعده.
+const subscribeToActiveOrders = (setActiveOrders) => {
+  const activeOrdersQuery = query(dataCollection('orders'), where('status', 'in', ACTIVE_ORDER_STATUSES));
+  return onSnapshot(activeOrdersQuery, (snap) => setActiveOrders(snapshotToRecords(snap)));
+};
+
+const subscribeToInventory = (setInventory) =>
+  onSnapshot(dataCollection('inventory'), (snap) => setInventory(snapshotToRecords(snap)));
+
+const subscribeToRecipes = (setRecipes) =>
+  onSnapshot(dataCollection('recipes'), (snap) => setRecipes(snapshotToRecords(snap)));
+
+const subscribeToFinishedGoods = (setFinishedGoods) =>
+  onSnapshot(dataCollection('finished_goods'), (snap) => setFinishedGoods(snapshotToRecords(snap)));
+
+const subscribeToTransactions = (setTransactions) =>
+  onSnapshot(dataCollection('transactions'), (snap) => setTransactions(sortByDateDesc(snapshotToRecords(snap), 'date')));
+
+// دليل العملاء: مجموعة مستقلة (مستند واحد لكل عميل) لا تتأثر إطلاقاً
+// بحد الـ100 طلب أعلاه — تبقى ظاهرة إلى الأبد.
+const subscribeToCustomers = (setCustomers) =>
+  onSnapshot(dataCollection('customers'), (snap) => setCustomers(snapshotToRecords(snap)));
+
+// الديون ونقدية السائقين المعلّقة: استعلامان مستهدفان غير محدودين
+// (equality/range filter على حقل الطلب مباشرة) بدل تصفية مصفوفة الطلبات
+// المحدودة محلياً — أي دين أو مبلغ معلّق يبقى ظاهراً مهما قدُم تاريخه.
+const subscribeToUnpaidDebts = (setUnpaidCreditOrders) => {
+  const debtsQuery = query(dataCollection('orders'), where('remainingDebt', '>', 0));
+  return onSnapshot(debtsQuery, (snap) => setUnpaidCreditOrders(snapshotToRecords(snap)));
+};
+
+const subscribeToPendingDriverCash = (setPendingDriverCashOrders) => {
+  const driverCashQuery = query(dataCollection('orders'), where('cashStatus', '==', 'with_driver'));
+  return onSnapshot(driverCashQuery, (snap) => setPendingDriverCashOrders(snapshotToRecords(snap)));
+};
 
 /**
  * يتكفّل بكل حالة الدخول (auth) والاشتراك اللحظي (onSnapshot) بجميع مجموعات
@@ -72,45 +136,16 @@ export function useAppData({ onNewOrder } = {}) {
       return;
     }
 
-    const unsubProfiles = onSnapshot(dataCollection('profiles'), (snap) => {
-      setProfiles(snapshotToRecords(snap));
-      setProfilesLoaded(true);
-    });
-
-    const ordersQuery = query(dataCollection('orders'), orderBy('createdAt', 'desc'), limit(RECENT_ORDERS_LIMIT));
-    const unsubOrders = onSnapshot(ordersQuery, (snap) => {
-      const fetchedOrders = sortByDateDesc(snapshotToRecords(snap), 'createdAt');
-      if (prevOrderCount.current !== 0 && fetchedOrders.length > prevOrderCount.current) {
-        onNewOrder?.();
-      }
-      prevOrderCount.current = fetchedOrders.length;
-      setRecentOrders(fetchedOrders);
-    });
-
-    // طلبات نشطة (لم تُنجَز أو تُلغَ بعد): استعلام مستقل غير محدود بحقل status
-    // بدل الاعتماد حصرياً على نافذة أحدث 100 طلب أعلاه — طلب عالق في "قيد
-    // التحضير" أقدم من هذا الحد يجب أن يبقى ظاهراً في قوائم العمل النشطة إلى
-    // أن يُنجَز أو يُلغى فعلياً، بصرف النظر عن عدد الطلبات التي أُنشئت بعده.
-    const activeOrdersQuery = query(dataCollection('orders'), where('status', 'in', ACTIVE_ORDER_STATUSES));
-    const unsubActiveOrders = onSnapshot(activeOrdersQuery, (snap) => setActiveOrders(snapshotToRecords(snap)));
-
-    const unsubInventory = onSnapshot(dataCollection('inventory'), (snap) => setInventory(snapshotToRecords(snap)));
-    const unsubRecipes = onSnapshot(dataCollection('recipes'), (snap) => setRecipes(snapshotToRecords(snap)));
-    const unsubFinished = onSnapshot(dataCollection('finished_goods'), (snap) => setFinishedGoods(snapshotToRecords(snap)));
-    const unsubTransactions = onSnapshot(dataCollection('transactions'), (snap) => setTransactions(sortByDateDesc(snapshotToRecords(snap), 'date')));
-
-    // دليل العملاء: مجموعة مستقلة (مستند واحد لكل عميل) لا تتأثر إطلاقاً
-    // بحد الـ200 طلب أعلاه — تبقى ظاهرة إلى الأبد.
-    const unsubCustomers = onSnapshot(dataCollection('customers'), (snap) => setCustomers(snapshotToRecords(snap)));
-
-    // الديون ونقدية السائقين المعلّقة: استعلامان مستهدفان غير محدودين
-    // (equality filter على حقل الطلب مباشرة) بدل تصفية مصفوفة الطلبات
-    // المحدودة محلياً — أي دين أو مبلغ معلّق يبقى ظاهراً مهما قدُم تاريخه.
-    const debtsQuery = query(dataCollection('orders'), where('remainingDebt', '>', 0));
-    const unsubDebts = onSnapshot(debtsQuery, (snap) => setUnpaidCreditOrders(snapshotToRecords(snap)));
-
-    const driverCashQuery = query(dataCollection('orders'), where('cashStatus', '==', 'with_driver'));
-    const unsubDriverCash = onSnapshot(driverCashQuery, (snap) => setPendingDriverCashOrders(snapshotToRecords(snap)));
+    const unsubProfiles = subscribeToProfiles(setProfiles, setProfilesLoaded);
+    const unsubOrders = subscribeToRecentOrders({ setRecentOrders, prevOrderCount, onNewOrder });
+    const unsubActiveOrders = subscribeToActiveOrders(setActiveOrders);
+    const unsubInventory = subscribeToInventory(setInventory);
+    const unsubRecipes = subscribeToRecipes(setRecipes);
+    const unsubFinished = subscribeToFinishedGoods(setFinishedGoods);
+    const unsubTransactions = subscribeToTransactions(setTransactions);
+    const unsubCustomers = subscribeToCustomers(setCustomers);
+    const unsubDebts = subscribeToUnpaidDebts(setUnpaidCreditOrders);
+    const unsubDriverCash = subscribeToPendingDriverCash(setPendingDriverCashOrders);
 
     return () => {
       unsubProfiles(); unsubOrders(); unsubActiveOrders(); unsubInventory();
