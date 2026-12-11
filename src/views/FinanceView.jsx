@@ -13,6 +13,8 @@ import { TransactionFormModal } from './finance/TransactionFormModal';
 import { DebtManagementModal } from './finance/DebtManagementModal';
 import { PurchaseInvoiceModal } from './store/PurchaseInvoiceModal';
 import { usePurchaseInvoiceForm } from './store/usePurchaseInvoiceForm';
+import { calculatePLReport } from './finance/plReport';
+import { withinDateRange } from '../utils/dateRange';
 import { formatMoney } from '../utils/format';
 
 const EMPTY_TRANSACTION_FORM = { type: 'expense', category: 'operational', amount: '', description: '' };
@@ -29,25 +31,6 @@ const SUB_TABS = [
   { id: 'creditLedger', label: 'سجل الآجل والجزئي' },
   { id: 'logs', label: 'السجل اليومي' },
 ];
-
-// يقارن اليوم التقويمي بتوقيت بغداد حصراً لكل من القيمة والحدَّين، بدل تحويل
-// كل طرف لطابع زمني UTC بمنطق مختلف (الحد الأول كان يُفسَّر UTC منتصف الليل،
-// والحد الثاني محلياً) — هذا التضارب كان يستثني دفعة "اليوم" المدخلة محلياً
-// من فلتر "اليوم" نفسه لأي مستخدم شرقي UTC (بغداد UTC+3)، لأن طابعها الزمني
-// الفعلي (محوَّل من منتصف ليل محلي) يقع قبل منتصف ليل UTC لنفس التاريخ.
-const toBaghdadDateStr = (dateValue) => {
-  const d = new Date(dateValue);
-  if (isNaN(d.getTime())) return null;
-  return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Baghdad' });
-};
-
-const withinDateRange = (dateValue, startDate, endDate) => {
-  const dayStr = toBaghdadDateStr(dateValue);
-  if (!dayStr) return true; // تاريخ غير صالح: لا يُستبعد السجل بسببه
-  if (startDate && dayStr < startDate) return false;
-  if (endDate && dayStr > endDate) return false;
-  return true;
-};
 
 export const FinanceView = () => {
   const {
@@ -81,23 +64,18 @@ export const FinanceView = () => {
   const isRowBusy = (id) => actionLock.isProcessing(id) || actionLock.isLocked(id);
 
   // فلتر الفئة يبقى مشتركاً عمداً (يخص "أي معاملات تُحتسب" بصرف النظر عن
-  // الفترة)، لكن كل تبويب يطبّق فترته الخاصة من هذه القاعدة المصفّاة بالفئة.
-  const categoryFilteredTransactions = transactions.filter(t => t && (filterCategory === 'all' || t.category === filterCategory));
-  const plFilteredTransactions = categoryFilteredTransactions.filter(t => withinDateRange(t.date, plStartDate, plEndDate));
-  const logsFilteredTransactions = categoryFilteredTransactions.filter(t => withinDateRange(t.date, logsStartDate, logsEndDate));
+  // الفترة)، لكن كل تبويب يطبّق فترته الخاصة. حساب P&L الكامل (الدخل/المصروف/
+  // تكلفة البضاعة المباعة/الأرباح) مستخرَج إلى plReport.js كدالة نقية — انظر
+  // هناك لتفاصيل منطق الحساب نفسه.
+  const logsFilteredTransactions = transactions
+    .filter(t => t && (filterCategory === 'all' || t.category === filterCategory))
+    .filter(t => withinDateRange(t.date, logsStartDate, logsEndDate));
 
-  const calcTotal = (list, condition) => list.filter(condition).reduce((sum, t) => sum + Number(t.amount || 0), 0);
-  const filteredIncome = calcTotal(plFilteredTransactions, t => t.type === 'income');
-  const filteredExpense = calcTotal(plFilteredTransactions, t => t.type === 'expense');
-
-  // ملاحظة: تقرير الأرباح (P&L) لا يزال يعتمد على مصفوفة الطلبات الأخيرة
-  // المحدودة (100) لحساب تكلفة البضاعة المباعة ضمن الفترة المختارة — هذا
-  // يكفي للفترات الحديثة، لكن فترة قديمة جداً قد تُغفل طلبات خارج هذا الحد.
-  // معالجة هذا بشكل كامل تتطلب تقارير تجميعية يومية منفصلة (خارج نطاق هذا الإصلاح).
-  const plOrders = orders.filter(o => o && o.status === 'completed' && withinDateRange(o.completedAt, plStartDate, plEndDate));
-  const plCogs = plOrders.reduce((sum, o) => sum + Number(o?.cogs || 0), 0);
-  const netRevenue = filteredIncome - filteredExpense;
-  const finalNetProfit = netRevenue - plCogs;
+  const {
+    plFilteredTransactions,
+    income: filteredIncome, expense: filteredExpense,
+    cogs: plCogs, netRevenue, netProfit: finalNetProfit,
+  } = calculatePLReport({ transactions, orders, filterCategory, startDate: plStartDate, endDate: plEndDate });
 
   // مصدران مستقلان غير محدودين (انظر useAppData) بدل التصفية من مصفوفة
   // الطلبات المحدودة — لا يختفي منهما دين أو مبلغ معلّق مهما قدُم تاريخه.
