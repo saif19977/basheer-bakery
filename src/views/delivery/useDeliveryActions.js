@@ -16,8 +16,11 @@ export function useDeliveryActions({ user, myProfile, showNotification }) {
     if (actionLock.isLocked(order.id)) return;
     actionLock.lock(order.id);
     try {
-      await dispatchOrderForDelivery(order.id);
+      const result = await dispatchOrderForDelivery(order.id);
       setSelectedOrder(null);
+      if (result.skipped) {
+        showNotification('⚠️ تعذّر الإرسال — الطلب انتقل بالفعل لمرحلة لاحقة (أو أُلغي) من جهاز آخر.');
+      }
     } catch (e) {
       console.error(e);
       showNotification('❌ حدث خطأ أثناء إرسال الطلب مع السائق، يرجى المحاولة مرة أخرى.');
@@ -33,11 +36,19 @@ export function useDeliveryActions({ user, myProfile, showNotification }) {
     actionLock.lock(order.id);
     try {
       const hasCashToCollect = Number(order.paidAmount ?? order.price ?? 0) > 0;
-      showNotification(hasCashToCollect
-        ? 'تم تسليم الطلب. يرجى تسليم النقدية لقسم الحسابات.'
-        : 'تم تسليم الطلب بالآجل. الدين مسجل الآن في الحسابات.');
-      await markOrderDelivered(order, { user, myProfile }, hasCashToCollect);
+      // الإشعار يُعرض بعد تأكيد الكتابة الآن (لا قبلها كما كان سابقاً) —
+      // markOrderDelivered يرفض الكتابة إن كان الطلب "مكتمل"/"ملغي" فعلاً على
+      // الخادم (نقرة مزدوجة أو جهاز آخر أكَّد نفس التسليم للتو)، فإشعار النجاح
+      // قبل معرفة ذلك كان سيُضلّل الموظف برسالة نجاح لعملية رُفضت فعلياً.
+      const result = await markOrderDelivered(order, { user, myProfile }, hasCashToCollect);
       setSelectedOrder(null);
+      if (result.skipped) {
+        showNotification('⚠️ تعذّر التأكيد — الطلب مُسجَّل بالفعل كمكتمل (أو ملغي) من جهاز آخر.');
+      } else {
+        showNotification(hasCashToCollect
+          ? 'تم تسليم الطلب. يرجى تسليم النقدية لقسم الحسابات.'
+          : 'تم تسليم الطلب بالآجل. الدين مسجل الآن في الحسابات.');
+      }
     } catch (e) {
       console.error(e);
       showNotification('❌ حدث خطأ أثناء تأكيد التسليم، يرجى المحاولة مرة أخرى.');

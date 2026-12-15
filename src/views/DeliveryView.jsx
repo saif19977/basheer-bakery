@@ -7,12 +7,11 @@ import { DeliveryOrderCard } from './delivery/DeliveryOrderCard';
 import { useDeliveryActions } from './delivery/useDeliveryActions';
 import { formatDate, formatOrderNum, safeStr } from '../utils/format';
 import { PAYMENT_TYPE_BADGE_CLASS } from '../constants/paymentTypes';
-
-const ACTIVE_STATUSES = ['pending', 'baking', 'ready', 'out_for_delivery'];
+import { ACTIVE_ORDER_STATUSES } from '../constants/orderStatus';
 
 function filterDeliveryOrders(orders, { viewMode, searchTerm }) {
   const base = viewMode === 'active'
-    ? orders.filter(o => o && ACTIVE_STATUSES.includes(o.status))
+    ? orders.filter(o => o && ACTIVE_ORDER_STATUSES.includes(o.status))
     : orders.filter(o => o?.status === 'completed');
 
   return base.filter(o => {

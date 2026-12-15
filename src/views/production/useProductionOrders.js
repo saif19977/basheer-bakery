@@ -24,6 +24,12 @@ export function useProductionOrders({ recipes, inventory, showNotification, uplo
       const result = await startBakingOrder(order, { recipes, inventory });
       setSelectedOrder(null);
 
+      if (result.skipped) {
+        // الطلب تجاوز "جاري التحضير" فعلاً على الخادم (جهاز آخر نقله لمرحلة
+        // لاحقة) أو أُلغي — لم يُنفَّذ أي شيء، والبطاقة المحلية كانت قديمة.
+        showNotification('⚠️ تعذّر البدء — الطلب انتقل بالفعل لمرحلة لاحقة (أو أُلغي) من جهاز آخر.');
+        return;
+      }
       if (result.alreadyDeducted) {
         showNotification('تم نقل الطلب إلى مرحلة جاري التحضير.');
         return;
@@ -72,9 +78,11 @@ export function useProductionOrders({ recipes, inventory, showNotification, uplo
     if (actionLock.isLocked(orderId) || isUploadingImg) return;
     actionLock.lock(orderId);
     try {
-      await completeProductionOrder(orderId, completionModal.finalImage);
+      const result = await completeProductionOrder(orderId, completionModal.finalImage);
       setCompletionModal({ isOpen: false, order: null, finalImage: '' });
-      showNotification('✅ تم إنجاز الطلب وهو جاهز الآن للتوصيل!');
+      showNotification(result.skipped
+        ? '⚠️ تعذّر التأكيد — الطلب انتقل بالفعل لمرحلة لاحقة (أو أُلغي) من جهاز آخر.'
+        : '✅ تم إنجاز الطلب وهو جاهز الآن للتوصيل!');
     } catch (e) {
       console.error(e);
       showNotification('❌ حدث خطأ أثناء تأكيد الإنجاز، يرجى المحاولة مرة أخرى.');

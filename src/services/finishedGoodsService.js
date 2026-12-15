@@ -1,4 +1,4 @@
-import { addDoc, deleteDoc, setDoc, updateDoc } from 'firebase/firestore';
+import { addDoc, deleteDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { dataCollection, dataDoc } from '../firebase/paths';
 import { computePaymentSplit } from '../utils/payment';
 import { getNextOrderNumber } from './counterService';
@@ -47,6 +47,7 @@ const buildSoldOrderBase = ({ selectedItem, sellQty, orderNumber, paidAmount, re
   price: totalRevenue,
   paidAmount, remainingDebt,
   createdAt: now,
+  updatedAt: serverTimestamp(),
   orderNumber,
   images: selectedItem.image ? [selectedItem.image] : [],
   deliveryDate: now,

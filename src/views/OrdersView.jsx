@@ -13,8 +13,7 @@ import { cancelOrder } from '../services/ordersService';
 import { customerIdFromPhone } from '../services/customersService';
 import { formatMoney, formatOrderNum, safeStr } from '../utils/format';
 import { getItemDisplayName, getOrderItems } from '../utils/orderItems';
-
-const ACTIVE_STATUSES = ['pending', 'baking', 'ready', 'out_for_delivery'];
+import { ACTIVE_ORDER_STATUSES } from '../constants/orderStatus';
 
 // أحدث بيانات تواصل لكل عميل (بالاسم) مبنية من سجل الطلبات، لتعبئة نموذج
 // الطلب الجديد تلقائياً عند اختيار عميل سابق.
@@ -37,7 +36,7 @@ function filterOrders(orders, { searchTerm, filter }) {
       || safeStr(formatOrderNum(o)).includes(s) || safeStr(o.address).includes(s);
     if (!matchesSearch) return false;
 
-    if (filter === 'active') return ACTIVE_STATUSES.includes(o.status);
+    if (filter === 'active') return ACTIVE_ORDER_STATUSES.includes(o.status);
     if (filter === 'completed') return o.status === 'completed';
     if (filter === 'cancelled') return o.status === 'cancelled';
     return true;
@@ -78,8 +77,10 @@ export const OrdersView = () => {
     if (!order) return;
     submitLock.lock();
     try {
-      await cancelOrder(order, finishedGoods);
-      showNotification('تم إلغاء الطلب واسترجاع الكميات للمخزن التام.');
+      const result = await cancelOrder(order, finishedGoods);
+      showNotification(result.skipped
+        ? '⚠️ تعذّر الإلغاء — الطلب مُسجَّل بالفعل كمكتمل (أو ملغي) من جهاز آخر.'
+        : 'تم إلغاء الطلب واسترجاع الكميات للمخزن التام.');
       setCancelModal(null);
     } finally {
       submitLock.unlockAfter(1500);
