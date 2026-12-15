@@ -3,6 +3,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { onSnapshot, orderBy, limit, query, where } from 'firebase/firestore';
 import { auth } from '../firebase/config';
 import { dataCollection } from '../firebase/paths';
+import { ACTIVE_ORDER_STATUSES } from '../constants/orderStatus';
 
 const SKIP_LOADING_TIMEOUT_MS = 3000;
 // جلب آخر 200 طلب فقط لتسريع الإقلاع بدل تحميل كامل السجل التاريخي. أي
@@ -11,11 +12,6 @@ const SKIP_LOADING_TIMEOUT_MS = 3000;
 // subscribeToCustomers/subscribeToUnpaidDebts/subscribeToPendingDriverCash
 // وsubscribeToActiveOrders تحديداً لطلبات الإنتاج/التوصيل النشطة أدناه.
 const RECENT_ORDERS_LIMIT = 100;
-
-// نفس قوائم الحالات النشطة المستخدَمة في OrdersView.jsx/DeliveryView.jsx —
-// أي طلب بإحدى هذه الحالات لم يُنجَز أو يُلغَ بعد، ويجب أن يبقى ظاهراً في
-// قوائم "النشطة" بصرف النظر عن عمره.
-const ACTIVE_ORDER_STATUSES = ['pending', 'baking', 'ready', 'out_for_delivery'];
 
 const sortByDateDesc = (list, dateField) => [...list].sort((a, b) => {
   try {
@@ -26,6 +22,17 @@ const sortByDateDesc = (list, dateField) => [...list].sort((a, b) => {
 });
 
 const snapshotToRecords = (snap) => snap.docs.map(d => ({ id: d.id, ...d.data() }));
+
+// يحوّل updatedAt (قد يكون Firestore Timestamp بعد serverTimestamp()، أو نص
+// ISO قديم، أو null/مفقود قبل تأكيد الخادم للكتابة المتفائلة محلياً) إلى رقم
+// مللي ثانية قابل للمقارنة. القيمة المفقودة تُعامَل كأقدم قيمة ممكنة (0) —
+// لا تفوز أبداً على نسخة تحمل طابعاً زمنياً فعلياً.
+const updatedAtMillis = (value) => {
+  if (!value) return 0;
+  if (typeof value.toMillis === 'function') return value.toMillis();
+  const t = new Date(value).getTime();
+  return Number.isNaN(t) ? 0 : t;
+};
 
 // --- دوال الاشتراك اللحظي (onSnapshot) — دالة واحدة لكل مجموعة بيانات ---
 // كل دالة تُنشئ اشتراكاً واحداً وتُعيد دالة إلغائه. فصلها هنا بالاسم فقط
@@ -158,10 +165,20 @@ export function useAppData({ onNewOrder } = {}) {
   // دمج نافذة الأحدث 100 مع الطلبات النشطة غير المحدودة في مصفوفة orders
   // واحدة (بدل تسمية منفصلة يُضطر كل مستهلك حالي لمعرفتها) — أي مستهلك
   // موجود يستمر بالعمل كما هو، لكنه الآن لا يخسر طلباً نشطاً قديماً أبداً.
+  //
+  // عند تعارض (نفس الطلب موجود في كلا الاشتراكين)، تُفضَّل النسخة الأحدث
+  // updatedAt بدل تفضيل activeOrders دائماً بلا شرط كما كان سابقاً — اشتراكا
+  // onSnapshot المستقلان لا يصلان بالضرورة بنفس الترتيب الزمني لتحديث بعيد
+  // (من جهاز آخر)، فتفضيل نسخة أقدم بلا تحقق كان قد يُظهر حالة الطلب متراجعة
+  // للخلف لحظياً إلى أن يلحق الاشتراك الآخر بالتحديث.
   const orders = useMemo(() => {
     const merged = new Map();
-    recentOrders.forEach(o => merged.set(o.id, o));
-    activeOrders.forEach(o => merged.set(o.id, o));
+    const upsert = (o) => {
+      const existing = merged.get(o.id);
+      merged.set(o.id, (existing && updatedAtMillis(existing.updatedAt) > updatedAtMillis(o.updatedAt)) ? existing : o);
+    };
+    recentOrders.forEach(upsert);
+    activeOrders.forEach(upsert);
     return sortByDateDesc(Array.from(merged.values()), 'createdAt');
   }, [recentOrders, activeOrders]);
 

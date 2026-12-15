@@ -12,7 +12,10 @@ export const formatMoney = (amount) => {
 export const formatDate = (dateStr) => {
   if (!dateStr) return 'غير محدد';
   try {
-    const d = new Date(dateStr);
+    // حقول مثل updatedAt قد تصل هنا ككائن Firestore Timestamp (نتيجة
+    // serverTimestamp())، لا كنص ISO — new Date() مباشرة على هذا الكائن
+    // تُنتج "Invalid Date"، فيجب تحويله عبر toDate() أولاً إن وُجدت.
+    const d = typeof dateStr?.toDate === 'function' ? dateStr.toDate() : new Date(dateStr);
     if (isNaN(d.getTime())) return 'تاريخ غير صالح';
     return d.toLocaleString('ar-IQ', {
       timeZone: 'Asia/Baghdad',

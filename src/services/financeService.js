@@ -1,4 +1,4 @@
-import { addDoc, arrayUnion, deleteDoc, doc, getDoc, increment, runTransaction, setDoc, updateDoc } from 'firebase/firestore';
+import { addDoc, arrayUnion, deleteDoc, doc, getDoc, increment, runTransaction, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { dataCollection, dataDoc } from '../firebase/paths';
 import { formatOrderNum } from '../utils/format';
@@ -30,6 +30,7 @@ const buildIdempotentRevenue = async ({ idPrefix, order, user, myProfile, descri
     cashStatus: 'received_by_finance',
     receivedByUid: user.uid,
     receivedByName: myProfile?.name || 'غير معروف',
+    updatedAt: serverTimestamp(),
     ...extraOrderFields,
   });
 
@@ -86,6 +87,7 @@ export async function receivePartialCreditPayment(order, { amount, method, date,
     const orderUpdate = {
       remainingDebt: currentDebt - paymentAmount,
       paidAmount: increment(paymentAmount),
+      updatedAt: serverTimestamp(),
       payments: arrayUnion({
         amount: paymentAmount, method: paymentMethod, date: paymentDate,
         recordedByUid: user.uid, recordedByName: myProfile?.name || 'غير معروف',
